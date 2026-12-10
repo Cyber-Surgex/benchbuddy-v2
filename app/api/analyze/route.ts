@@ -110,7 +110,7 @@ export async function POST(request: NextRequest) {
     let parsed: unknown;
     try { parsed=await request.json(); } catch { throw new HttpError(400,"Request body must contain valid JSON"); }
     const body=validateBody(parsed), version=body.pipelineVersion;
-    if (!body.image) {
+    if (body.image === undefined) {
       const result=demoAnalysis(body.sampleId,version);
       return NextResponse.json({...result,latency_ms:result.latency_ms});
     }

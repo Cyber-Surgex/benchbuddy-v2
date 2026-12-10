@@ -8,6 +8,14 @@ const truthPath = path.join(root, "eval", "truth.json");
 const outputPath = path.join(root, "eval", "results.md");
 const baseUrl = (process.env.BENCHBUDDY_URL || "http://localhost:3000").replace(/\/$/, "");
 
+try {
+  const envFile = await readFile(path.join(root,".env.local"),"utf8");
+  for (const line of envFile.split(/\r?\n/)) {
+    const match=line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
+    if(match&&!match[1].startsWith("#")&&process.env[match[1]]===undefined)process.env[match[1]]=match[2].replace(/^(?:"(.*)"|'(.*)')$/,"$1$2");
+  }
+} catch { /* Environment may be supplied by the shell instead. */ }
+
 function fail(message) { console.error(`BenchBuddy eval: ${message}`); process.exit(1); }
 if (!process.env.GOOGLE_API_KEY && !process.env.OPENAI_API_KEY) fail("Set GOOGLE_API_KEY or OPENAI_API_KEY before running the evaluation.");
 let truth;
