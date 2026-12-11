@@ -17,7 +17,29 @@ try {
 } catch { /* Environment may be supplied by the shell instead. */ }
 
 function fail(message) { console.error(`BenchBuddy eval: ${message}`); process.exit(1); }
-if (!process.env.GOOGLE_API_KEY && !process.env.OPENAI_API_KEY) fail("Set GOOGLE_API_KEY or OPENAI_API_KEY before running the evaluation.");
+if (!process.env.GOOGLE_API_KEY && !process.env.OPENAI_API_KEY) {
+  const cases = ["timer", "esp32", "opamp"];
+  for (const sampleId of cases) {
+    let response;
+    try { response = await fetch(`${baseUrl}/api/analyze`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ source:"preset", sampleId, pipelineVersion:"v2" }) }); }
+    catch { fail(`Could not reach ${baseUrl}. Start the app with npm run dev, then rerun npm run eval.`); }
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.provider !== "simulation" || !Array.isArray(body.components)) fail(`Preset smoke check failed for ${sampleId}: HTTP ${response.status} ${body.error || "unexpected response"}`);
+    console.log(`Preset ${sampleId}: ${body.components.length} components · ${body.overall_status} · simulation`);
+  }
+  const invalid = await fetch(`${baseUrl}/api/analyze`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ source:"image", image:"", sampleId:"timer" }) });
+  if (invalid.status !== 400) fail(`Invalid-image regression check expected HTTP 400, got ${invalid.status}.`);
+  console.log("Invalid-image regression: HTTP 400 · PASS");
+  const unknown = await fetch(`${baseUrl}/api/analyze`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ source:"preset", sampleId:"unknown", pipelineVersion:"v1" }) });
+  if (unknown.status !== 400) fail(`Unknown-circuit regression check expected HTTP 400, got ${unknown.status}.`);
+  const live = await fetch(`${baseUrl}/api/analyze`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ source:"image", image:"data:image/png;base64,YQ==", sampleId:"timer", pipelineVersion:"v2" }) });
+  const liveBody = await live.json().catch(() => ({}));
+  if (!live.ok || liveBody.provider !== "simulation" || liveBody.pipeline_version !== "v2" || liveBody.overall_status !== "needs_closer_view") fail(`Keyless image request check failed: HTTP ${live.status} ${liveBody.error || "unexpected response"}`);
+  console.log("Unknown-circuit rejection: HTTP 400 · PASS");
+  console.log("Valid keyless image request: explicit simulation fallback · PASS");
+  console.log("No provider keys configured; completed local API smoke evaluation. Add ground-truth photos and a provider key for photo-set evaluation.");
+  process.exit(0);
+}
 let truth;
 try { truth = JSON.parse(await readFile(truthPath, "utf8")); }
 catch { fail("Could not read eval/truth.json. Start with the example in eval/README.md."); }

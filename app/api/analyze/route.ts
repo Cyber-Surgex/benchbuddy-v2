@@ -3,10 +3,12 @@ import { GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
 import { demoAnalysis } from "@/lib/demoEngine";
 import { sampleExists } from "@/lib/demoEngine";
+import { resolveAnalysisSource, validateImageDataUrl } from "@/lib/analysisContract.mjs";
 import type { AnalysisResponse, DetectedComponent, DiagnosticItem, PinInfo } from "@/types/bench";
 
 export const runtime = "nodejs";
 const MAX_IMAGE_BASE64 = 6 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 12 * 1024 * 1024 + 16 * 1024;
 const windows = new Map<string, { start: number; count: number }>();
 const enums = {
   status: ["ok", "warning", "error"],
@@ -18,7 +20,7 @@ const enums = {
 const schemaHint = `Return only JSON matching this shape: {"overall_status":"healthy|fault_detected|needs_closer_view","summary_speech":"...","components":[{"id":"...","name":"...","part_number_ocr":"...","category":"ic|resistor|capacitor|led|microcontroller|sensor|wire","box_2d":[ymin,xmin,ymax,xmax],"confidence":0.0,"status":"ok|warning|error","note":"...","pins":[{"pin_number":"...","label":"...","rail_type":"power|ground|signal|passive","description":"..."}]}],"diagnostics":[{"severity":"critical|warning|tip","title":"...","explanation":"...","suggested_fix":"...","probe_instruction":"..."}],"iteration_diff":{"v1_limitations":["..."],"v2_improvements":["..."]}}. Coordinates use 0-1000 normalized on both axes of the full overview image. Be cautious: report only visible evidence and request a closer view when needed.`;
 
 class HttpError extends Error { constructor(public status: number, message: string) { super(message); } }
-type Body = { image?: string; focusImage?: string; sampleId?: string; pipelineVersion?: "v1"|"v2"; prompt?: string };
+type Body = { source?: "preset"|"image"; image?: string; focusImage?: string; sampleId?: string; pipelineVersion?: "v1"|"v2"; prompt?: string };
 function stringValue(value: unknown, fallback = "") { return typeof value === "string" ? value : fallback; }
 function arrayOfStrings(value: unknown): string[] { return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []; }
 function enumValue<T extends readonly string[]>(value: unknown, allowed: T, fallback: T[number]): T[number] { return typeof value === "string" && (allowed as readonly string[]).includes(value) ? value as T[number] : fallback; }
@@ -61,10 +63,8 @@ function normalizeAnalysis(value: unknown): Omit<AnalysisResponse,"pipeline_vers
   };
 }
 function decodeImage(dataUrl: string) {
-  const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
-  if (!match) throw new HttpError(400,"Expected a valid JPEG, PNG, or WebP base64 data URL");
-  if (match[2].length > MAX_IMAGE_BASE64) throw new HttpError(400,"Image exceeds the 6 MB base64 limit");
-  return { mimeType:match[1], data:match[2] };
+  try { return validateImageDataUrl(dataUrl,MAX_IMAGE_BASE64); }
+  catch(error) { throw new HttpError(400,error instanceof Error?error.message:"Invalid image"); }
 }
 function rateLimit(request: NextRequest) {
   const max = Math.max(1,Number.parseInt(process.env.RATE_LIMIT_MAX ?? "20",10) || 20);
@@ -81,7 +81,7 @@ function providerError(error: unknown) {
   const e = error as { status?: number; statusCode?: number; message?: string; code?: string };
   const status = e?.status ?? e?.statusCode;
   if (status === 429 || e?.code === "rate_limit_exceeded") return new HttpError(429,"Vision provider rate limit reached. Try again shortly.");
-  return new HttpError(502,`Vision provider failed: ${error instanceof Error ? error.message : "unknown provider error"}`);
+  return new HttpError(502,"Vision provider failed. Check server configuration or try again shortly.");
 }
 function validateBody(value: unknown): Required<Pick<Body,"sampleId"|"pipelineVersion">> & Body {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new HttpError(400,"Request body must be a JSON object");
@@ -93,10 +93,13 @@ function validateBody(value: unknown): Required<Pick<Body,"sampleId"|"pipelineVe
   const sampleId = body.sampleId ?? "timer";
   if (typeof sampleId !== "string" || !sampleExists(sampleId)) throw new HttpError(400,`Unknown sampleId: ${String(sampleId)}`);
   if ((body.image?.length ?? 0) > MAX_IMAGE_BASE64 + 64 || (body.focusImage?.length ?? 0) > MAX_IMAGE_BASE64 + 64) throw new HttpError(400,"Image exceeds the 6 MB base64 limit");
-  return { ...body, sampleId, pipelineVersion:body.pipelineVersion ?? "v2" };
+  let source: "preset"|"image";
+  try { source=resolveAnalysisSource(body.source,body.image,body.focusImage); }
+  catch(error) { throw new HttpError(400,error instanceof Error?error.message:"Invalid analysis source"); }
+  return { ...body, source, sampleId, pipelineVersion:body.pipelineVersion ?? "v2" };
 }
 async function analyzeWithOpenAI(apiKey: string, model: string, imageUrl: string, focusImage: string | undefined, version: "v1"|"v2", instruction: string) {
-  const client = new OpenAI({ apiKey });
+  const client = new OpenAI({ apiKey, timeout:45_000, maxRetries:0 });
   const content: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [{type:"text",text:`${instruction}\nThe first image is the full frame used for coordinate mapping. Any following image is a higher-resolution center crop for detail.`},{type:"image_url",image_url:{url:imageUrl}}];
   if (version === "v2" && focusImage) content.push({type:"image_url",image_url:{url:focusImage}});
   const response = await client.chat.completions.create({model,response_format:{type:"json_object"},messages:[{role:"user",content}]});
@@ -107,14 +110,18 @@ async function analyzeWithOpenAI(apiKey: string, model: string, imageUrl: string
 export async function POST(request: NextRequest) {
   try {
     rateLimit(request);
+    const declaredLength=Number(request.headers.get("content-length")||0);
+    if(declaredLength>MAX_REQUEST_BYTES)throw new HttpError(413,"Request exceeds the 12 MB image-pair limit");
     let parsed: unknown;
     try { parsed=await request.json(); } catch { throw new HttpError(400,"Request body must contain valid JSON"); }
     const body=validateBody(parsed), version=body.pipelineVersion;
-    if (body.image === undefined) {
+    if (body.source === "preset") {
       const result=demoAnalysis(body.sampleId,version);
       return NextResponse.json({...result,latency_ms:result.latency_ms});
     }
-    const image=decodeImage(body.image);
+    const imageUrl=body.image;
+    if (typeof imageUrl !== "string") throw new HttpError(400,"Image analysis requires a valid image data URL");
+    const image=decodeImage(imageUrl);
     const focus=body.focusImage ? decodeImage(body.focusImage) : undefined;
     const googleKey=process.env.GOOGLE_API_KEY, openaiKey=process.env.OPENAI_API_KEY;
     if (!googleKey && !openaiKey) {
@@ -126,13 +133,13 @@ export async function POST(request: NextRequest) {
       let result: Omit<AnalysisResponse,"pipeline_version"|"provider"|"latency_ms">, provider:"gemini"|"openai";
       if (googleKey) {
         try {
-          const client=new GoogleGenAI({apiKey:googleKey}), parts=[{text:`${instruction}\nThe first image is the full frame used for coordinate mapping. Any following image is a higher-resolution center crop for detail.`},{inlineData:{mimeType:image.mimeType,data:image.data}}];
+          const client=new GoogleGenAI({apiKey:googleKey,httpOptions:{timeout:45_000}}), parts=[{text:`${instruction}\nThe first image is the full frame used for coordinate mapping. Any following image is a higher-resolution center crop for detail.`},{inlineData:{mimeType:image.mimeType,data:image.data}}];
           if(version==="v2"&&focus)parts.push({inlineData:{mimeType:focus.mimeType,data:focus.data}});
           const response=await client.models.generateContent({model:process.env.GEMINI_MODEL||"gemini-2.5-flash",contents:[{role:"user",parts}],config:{responseMimeType:"application/json",temperature:0.2}});
           if(!response.text)throw new Error("Gemini returned an empty response");
           result=normalizeAnalysis(JSON.parse(response.text));provider="gemini";
-        } catch(error) { if(!openaiKey)throw error; result=await analyzeWithOpenAI(openaiKey,process.env.OPENAI_MODEL||"gpt-4o",body.image,body.focusImage,version,instruction);provider="openai"; }
-      } else { result=await analyzeWithOpenAI(openaiKey!,process.env.OPENAI_MODEL||"gpt-4o",body.image,body.focusImage,version,instruction);provider="openai"; }
+        } catch(error) { if(!openaiKey)throw error; result=await analyzeWithOpenAI(openaiKey,process.env.OPENAI_MODEL||"gpt-4o",imageUrl,body.focusImage,version,instruction);provider="openai"; }
+      } else { result=await analyzeWithOpenAI(openaiKey!,process.env.OPENAI_MODEL||"gpt-4o",imageUrl,body.focusImage,version,instruction);provider="openai"; }
       return NextResponse.json({...result,pipeline_version:version,provider,latency_ms:Date.now()-started} satisfies AnalysisResponse);
     } catch(error) { throw providerError(error); }
   } catch(error) {

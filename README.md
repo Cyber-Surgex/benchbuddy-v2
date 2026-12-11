@@ -1,5 +1,11 @@
 # BenchBuddy
 
+## Project overview
+
+Electronics debugging often starts with a photo, an unclear pinout, and uncertainty about what is safe to probe. BenchBuddy gives students and hobbyists a single workbench for inspecting common circuits, understanding visible components, and following cautious diagnostic steps.
+
+The deterministic circuit engine works immediately without API keys, a database, or network access after dependencies are installed. Live camera and uploaded-photo vision requires a configured Gemini or OpenAI key; the application labels keyless image scans as unavailable live vision rather than presenting preset output as image analysis.
+
 BenchBuddy is a browser-based circuit-debugging copilot for breadboards and common microcontroller projects. It identifies visible parts, surfaces wiring and polarity issues, shows pinouts and meter-probe instructions, and lets builders compare a raw camera pass with an enhanced image pipeline. Three built-in benches make the prototype usable without hardware, credentials, or a database.
 
 ## Features
@@ -11,6 +17,14 @@ BenchBuddy is a browser-based circuit-debugging copilot for breadboards and comm
 - Optional Gemini 2.5 Flash or GPT-4o vision analysis, with Gemini preferred and OpenAI fallback when both keys are set.
 - Spoken summaries, browser speech recognition when available, synthesized audio cues, and Markdown debug-report export.
 - Responsive dark workbench, live detection overlays, comparison inspector, and keyboard shortcuts.
+
+## Circuit demonstrations
+
+- **555 Timer Blinker:** a deliberately reversed LED polarity fault and timing component explanations.
+- **ESP32 + HC-SR04:** a 5 V echo voltage divider for 3.3 V GPIO protection.
+- **LM358 Non-Inverting Amplifier:** feedback, gain, and headroom guidance.
+
+Preset illustrations and diagnoses are curated examples, not measurements. Visual proximity alone is not proof of electrical connectivity. Confirm wiring against the actual board and component datasheets before powering a circuit.
 
 ## Architecture
 
@@ -31,7 +45,7 @@ The client owns image capture and enhancement. The API validates requests, rate-
 
 ## Run locally
 
-Requirements: Node.js 20 or newer.
+Requirements: Node.js 22 or newer.
 
 ```bash
 npm ci
@@ -57,22 +71,44 @@ Live frames are limited to 6 MB of base64 image data per image. The in-memory IP
 
 ## Testing and iteration
 
-V1 keeps a quick, full-frame capture at up to 640 px wide and JPEG quality 65%. Small text, LED orientation marks, and shadowed breadboard rows can be difficult to read at that size. V2 captures up to 1280 px, applies luminance normalization, a blended 3×3 unsharp mask, 1.22× contrast stretching, and sends a higher-resolution center crop for detail inspection. Both paths now report measured resolution, edge score, contrast ranges, image bytes, and per-pipeline API latency when available.
+V1 keeps a quick, full-frame capture with a maximum dimension of 640 px and JPEG quality 65%. Small text, LED orientation marks, and shadowed breadboard rows can be difficult to read at that size. V2 captures with a maximum dimension of 1280 px, applies luminance normalization, a blended 3×3 unsharp mask, 1.22× contrast stretching, and sends a higher-resolution center crop for detail inspection. Both paths now report measured resolution, edge score, contrast ranges, image bytes, and per-pipeline API latency when available.
 
-The built-in circuit results are deterministic simulation data. They demonstrate the interface and diagnostics, not measured model accuracy. For a real photo-set evaluation, follow [eval/README.md](eval/README.md), populate `eval/photos/` and `eval/truth.json`, configure a vision key, then run:
+Use **Compare same frame** in the Vision Inspector to snapshot one source frame, run the V1 and V2 image paths separately, and display each provider response with detection count, V2-only detections, confidence changes, image metrics, processing time, and API round-trip time. This measures output differences for that frame; it does not establish which pipeline is more accurate. The photo-set evaluator submits its source photos with each pipeline label and does not reproduce browser Canvas processing.
+
+The built-in circuit results are deterministic simulation data. They demonstrate the interface and diagnostics, not measured model accuracy. No real-hardware photo dataset is included in this checkout. For a photo-set evaluation, follow [eval/README.md](eval/README.md), populate `eval/photos/` and `eval/truth.json`, configure a vision key, then run:
 
 ```bash
 npm run eval
 ```
 
-The script records V1/V2 API responses and match counts in [eval/results.md](eval/results.md). The script submits original photo bytes with each pipeline flag; it does not reproduce the browser Canvas V2 enhancement. For an apples-to-apples DSP evaluation, capture the V2 processed image in the browser and use that image as the V2 input. No result table is claimed until real images and ground truth are supplied.
+The script records V1/V2 API responses and match counts in [eval/results.md](eval/results.md). No accuracy results are claimed until real photos and ground truth are supplied.
 
 Run the production checks with:
 
 ```bash
 npx tsc --noEmit
 npm run build
+npm test
 ```
+
+`npm run eval` without provider keys runs local API smoke checks for all three presets and invalid-image rejection. With a provider key, it runs the photo-set comparison described above. Start the server first with `npm run dev`.
+
+## Two-minute demo flow
+
+1. Explain the challenge: circuit photos make pinouts, polarity, and safe probing hard to reason about.
+2. Select **555 timer blinker**. State clearly that this is a deterministic preset simulation; show the reversed LED diagnostic and NE555 pinout.
+3. Show the probing guidance, including the power-off diode-mode instruction, and the other ESP32 and LM358 sample benches.
+4. Select a real uploaded circuit photo or camera frame and choose **Compare same frame**. Explain that V1/V2 detection deltas describe this image only, not measured accuracy.
+5. If a provider key is configured, run live vision and identify its provider badge. If not, use the deterministic demo only and say that real-photo analysis requires credentials.
+
+## Manual verification checklist
+
+- On HTTPS or localhost, grant camera access, freeze/resume, scan, then stop the camera; if denied, verify the fallback message.
+- Upload a JPEG, PNG, or WebP; verify preview, V1/V2 capture and same-frame compare. Try an unsupported file and verify rejection.
+- With `GOOGLE_API_KEY`, verify the provider badge and analysis on real circuit photographs. To test fallback, set both keys and deliberately provide an invalid Gemini key while using valid OpenAI credentials.
+- Exercise push-to-talk in a supported browser, typed chat fallback, mute/unmute, and Space/Enter/V outside editable controls.
+- Export the Markdown report and check status, component coordinates, diagnostics, probe cautions, metrics, and whether a paired comparison was recorded.
+- Use a narrow viewport and inspect that the workbench and comparison drawer remain readable and scrollable.
 
 ## Keyboard shortcuts
 
@@ -88,6 +124,15 @@ npm run build
 - The API rate limiter is in-memory and not shared across server instances.
 - V2's detail crop is centered; it is not an object-tracking or OCR detector. Provider detections should be checked against the image before changing a powered circuit.
 - A saved Markdown report embeds the image data URL and can be large for high-resolution photos.
+
+## Screenshots
+
+Add current application screenshots here before public release. No screenshots are included in this source checkout yet.
+
+## Future improvements
+
+- Add a verified, labeled circuit-photo dataset and report measured precision/recall for each pipeline.
+- Add persisted, shared rate limiting for multi-instance deployments and a deployment-specific security review.
 
 ## Deploy to Vercel
 
